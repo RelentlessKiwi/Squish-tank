@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Squish Tank">
+<meta name="theme-color" content="#04202e">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.json">
 <title>Squish Tank</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700&display=swap" rel="stylesheet">
@@ -35,6 +42,13 @@ button:focus-visible{outline:3px solid #ffd36b;outline-offset:2px}
 .card p{margin:0 0 18px;font-size:16px;opacity:.85}
 .card button{background:var(--acc);border-color:var(--acc);color:#2a0612;font-size:20px;min-height:54px;width:100%}
 .hidden{display:none}
+.lvls{display:grid;gap:8px}
+.card .lvl{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left;font-size:18px;min-height:56px;padding:6px 16px;
+  background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.25);color:var(--ink)}
+.card .lvl small{display:block;font-weight:500;font-size:13px;opacity:.75}
+.card .lvl .st{color:#ffd36b;font-size:20px;letter-spacing:2px;white-space:nowrap}
+.card .lvl:disabled{opacity:.45}
+.card .lvl.cur{border-color:var(--acc);border-width:2px}
 .card .stars{font-size:46px;line-height:1;color:#ffd36b;letter-spacing:6px;margin:4px 0 8px!important;opacity:1!important}
 #win .pick button{font-size:17px}
 .pick{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
@@ -47,8 +61,7 @@ button:focus-visible{outline:3px solid #ffd36b;outline-offset:2px}
 <canvas id="c"></canvas>
 <div class="hud">
   <div class="grp">
-    <button id="l1" aria-pressed="true">Lv 1</button>
-    <button id="l2" aria-pressed="false">Lv 2</button>
+    <button id="lv" aria-label="Levels">Lv 1</button>
     <button id="who" aria-label="Switch character">Ball</button>
   </div>
   <div class="grp">
@@ -68,12 +81,12 @@ button:focus-visible{outline:3px solid #ffd36b;outline-offset:2px}
 <div class="start" id="start">
   <div class="card">
     <h1>Squish Tank</h1>
-    <p>Tilt your iPhone to steer your friend round the tank and gobble every food pellet, as fast as you can. Puffer fish: tap the tank to puff up. No tilt sensor? Drag towards where you want it to fall.</p>
+    <p>Tilt to steer, gobble every pellet as fast as you can. Puffer: tap the tank to puff up.</p>
     <div class="pick">
       <button id="pBall" aria-pressed="false">Jelly ball</button>
       <button id="pFish" aria-pressed="true">Puffer fish</button>
     </div>
-    <button id="go">Start</button>
+    <div class="lvls" id="lvls"></div>
   </div>
 </div>
 <div id="sab" style="position:fixed;bottom:0;height:env(safe-area-inset-bottom);width:1px;pointer-events:none"></div>
@@ -84,7 +97,15 @@ const note=document.getElementById('note'),hud=document.querySelector('.hud');
 let W=0,H=0,DPR=1,T={x:0,y:0,w:0,h:0},U=300;
 let level=1,obs=[],bubbles=[],weeds=[];
 let pellets=[],pods=[],parts=[],started=false,running=false,clock=0,hinted={};
-const STARS={1:[15,30],2:[40,70]};   // seconds for 3 and 2 stars
+const STARS={1:[10,18],2:[15,25],3:[20,32]};   // seconds for 3 and 2 stars
+const NAMES={1:'Open water',2:'The log wall',3:'Water jets'};
+let unlocked=1;try{unlocked=Math.max(1,parseInt(localStorage.getItem('sq-unlocked'))||1)}catch(_){}
+let jets=[];
+// Level 3 jets: zones in tank fractions, push direction, phase offset in a 4 s cycle (on 2.4 s, warning 0.6 s before)
+const JET3=[{fx:0,fy:0.22,fw:1,fh:0.1,dx:1,dy:0,ph:0},{fx:0,fy:0.62,fw:1,fh:0.1,dx:-1,dy:0,ph:2},{fx:0.42,fy:0.74,fw:0.16,fh:0.26,dx:0,dy:-1,ph:1}];
+const jetOn=j=>((tm+j.ph)%4)<2.4, jetWarn=j=>((tm+j.ph)%4)>3.4;
+function bestOf(l){try{return parseFloat(localStorage.getItem('sq-best-'+l+'-'+who))||null}catch(_){return null}}
+function starsFor(l,t){const [a,b]=STARS[l];return t<=a?3:t<=b?2:1}
 let who='fish';
 const ball={x:0,y:0,vx:0,vy:0,r:40,s:0,sv:0,sa:0,ct:9,blink:0,
   puff:0,pv:0,puffT:0,face:0,flip:1,dizzy:0,tail:0};
@@ -122,8 +143,14 @@ function geometry(){
     obs.push({t:'c',x:T.x+T.w*0.28,y:T.y+T.h*0.25,r:U*0.09});
     obs.push({t:'c',x:T.x+T.w*0.72,y:T.y+T.h*0.76,r:U*0.1});
     obs.push({t:'r',x:T.x+T.w*0.6,y:T.y,w:Math.max(16,T.w*0.06),h:T.h*0.17,kind:'coral'});
-    pods.forEach((p,i)=>{if(!p.popped)obs.push({t:'c',pod:i,x:T.x+T.w*p.fx,y:T.y+T.h*p.fy,r:podR()})});
   }
+  if(level===3){
+    obs.push({t:'c',x:T.x+T.w*0.2,y:T.y+T.h*0.46,r:U*0.08});
+    obs.push({t:'c',x:T.x+T.w*0.8,y:T.y+T.h*0.86,r:U*0.09});
+    obs.push({t:'c',x:T.x+T.w*0.74,y:T.y+T.h*0.09,r:U*0.07});
+  }
+  pods.forEach((p,i)=>{if(!p.popped)obs.push({t:'c',pod:i,x:T.x+T.w*p.fx,y:T.y+T.h*p.fy,r:podR()})});
+  jets=level===3?JET3.map(j=>({...j,x:T.x+T.w*j.fx,y:T.y+T.h*j.fy,w:T.w*j.fw,h:T.h*j.fh})):[];
 }
 function clearOf(x,y,m){
   for(const o of obs){
@@ -143,12 +170,15 @@ function scatter(n,y0,y1){
 function buildLevel(reset){
   if(!T.w)return;
   if(reset){
-    ball.x=T.x+T.w*(level===2?0.55:0.5);ball.y=T.y+T.h*(level===2?0.36:0.45);ball.vx=ball.vy=0;ball.s=ball.sv=0;
+    ball.x=T.x+T.w*(level===2?0.55:0.5);ball.y=T.y+T.h*(level===2?0.36:0.47);ball.vx=ball.vy=0;ball.s=ball.sv=0;
     pellets=[];pods=[];parts=[];
     if(level===2)pods=[{fx:0.13,fy:0.08,popped:false},{fx:0.87,fy:0.4,popped:false},{fx:0.14,fy:0.88,popped:false}];
+    if(level===3)pods=[{fx:0.88,fy:0.27,popped:false},{fx:0.11,fy:0.67,popped:false}];
     geometry();
     if(level===1)scatter(8,0.06,0.93);
-    else{scatter(3,0.06,0.44);scatter(2,0.58,0.93);pods.forEach((p,i)=>pellets.push({fx:p.fx,fy:p.fy,got:false,pod:i}))}
+    else if(level===2){scatter(3,0.06,0.44);scatter(2,0.58,0.93)}
+    else scatter(6,0.06,0.93);
+    pods.forEach((p,i)=>pellets.push({fx:p.fx,fy:p.fy,got:false,pod:i}));
     clock=0;running=started;B('win').classList.add('hidden');
   }else geometry();
 }
@@ -165,12 +195,13 @@ function eat(p){
   if(pellets.every(q=>q.got))win();
 }
 function win(){
-  running=false;const t=clock,[a,b]=STARS[level],st=t<=a?3:t<=b?2:1,key='sq-best-'+level+'-'+who;
+  running=false;const t=clock,[a]=STARS[level],st=starsFor(level,t),key='sq-best-'+level+'-'+who;
+  if(level<3&&unlocked<level+1){unlocked=level+1;try{localStorage.setItem('sq-unlocked',unlocked)}catch(_){}}
   let best=null;try{best=parseFloat(localStorage.getItem(key))||null;if(!best||t<best)localStorage.setItem(key,t)}catch(_){}
   B('wT').textContent=st===3?'Super speedy!':st===2?'All eaten!':'Tummy full!';
   B('wS').textContent='★'.repeat(st)+'☆'.repeat(3-st);
   B('wM').textContent=t.toFixed(1)+'s'+(best&&best<t?' · best '+best.toFixed(1)+'s':best?' · new best!':'')+(st<3?' · 3 stars under '+a+'s':'');
-  B('next').textContent=level===1?'Level 2':'Level 1';
+  B('next').textContent=level<3?'Level '+(level+1):'Menu';
   setTimeout(()=>B('win').classList.remove('hidden'),350);
   tone(520,1040,0.35,0.2,'triangle');
 }
@@ -219,17 +250,29 @@ addEventListener('keydown',e=>{keys[e.key]=1;if(e.key===' ')puffUp()});addEventL
 const B=id=>document.getElementById(id);
 function setWho(w){who=w;B('pBall').setAttribute('aria-pressed',w==='ball');B('pFish').setAttribute('aria-pressed',w==='fish');
   B('who').textContent=w==='ball'?'Ball':'Puffer';ball.puff=0;ball.pv=0;ball.puffT=0;buildLevel(true)}
-B('pBall').onclick=()=>setWho('ball');B('pFish').onclick=()=>setWho('fish');
+B('pBall').onclick=()=>{setWho('ball');renderMenu()};B('pFish').onclick=()=>{setWho('fish');renderMenu()};
 B('who').onclick=()=>{setWho(who==='ball'?'fish':'ball');show(who==='fish'?'Puffer fish — tap the tank to puff up':'Jelly ball')};
-B('go').onclick=()=>{B('start').classList.add('hidden');audio();enableTilt();started=true;buildLevel(true)};
+function renderMenu(){
+  B('lvls').innerHTML=[1,2,3].map(l=>{
+    const best=bestOf(l),lock=l>unlocked,st=best?starsFor(l,best):0;
+    const sub='Level '+l+' · '+(lock?'finish level '+(l-1)+' to unlock':best?'best '+best.toFixed(1)+'s':'not played yet');
+    return '<button class="lvl'+(l===level&&started?' cur':'')+'" data-l="'+l+'"'+(lock?' disabled':'')+'><span>'+NAMES[l]+'<small>'+sub+'</small></span><span class="st">'+(lock?'':'★'.repeat(st)+'☆'.repeat(3-st))+'</span></button>';
+  }).join('');
+}
+function openMenu(){running=false;B('win').classList.add('hidden');renderMenu();B('start').classList.remove('hidden')}
+B('lvls').onclick=e=>{
+  const b=e.target.closest('.lvl');if(!b||b.disabled)return;
+  B('start').classList.add('hidden');audio();if(!started){enableTilt();started=true}
+  setLevel(+b.dataset.l);
+};
+B('lv').onclick=openMenu;
 B('again').onclick=()=>buildLevel(true);
-B('next').onclick=()=>setLevel(level===1?2:1);
-function setLevel(n){level=n;B('l1').setAttribute('aria-pressed',n===1);B('l2').setAttribute('aria-pressed',n===2);buildLevel(true);
-  show(n===1?'Level 1 — eat all 8 pellets':who==='fish'?'Level 2 — puff to pop bubbles, deflate to fit the gap':'Level 2 — smash bubbles, squeeze through the gap')}
-B('l1').onclick=()=>setLevel(1);B('l2').onclick=()=>setLevel(2);
+B('next').onclick=()=>level<3?setLevel(level+1):openMenu();
+function setLevel(n){level=n;B('lv').textContent='Lv '+n;buildLevel(true);
+  show(n===1?'Level 1 — eat all 8 pellets':n===2?(who==='fish'?'Puff to pop bubbles, deflate to fit the gap':'Smash bubbles, squeeze through the gap'):'Ride the jets — they switch on and off')}
 B('cal').onclick=()=>{base={...sensor};show(gotSensor?'This hold is now flat':'Tilt sensor not active')};
 B('snd').onclick=()=>{soundOn=!soundOn;B('snd').setAttribute('aria-pressed',soundOn);audio()};
-setWho('fish');
+setWho('fish');renderMenu();
 
 // ---------- sound ----------
 function audio(){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume()}catch(_){}}
@@ -295,6 +338,12 @@ function step(dt){
   const gScale=who==='ball'?1:1.1-0.45*pf;
 
   ball.vx+=grav.x*G*gScale*dt;ball.vy+=grav.y*G*gScale*dt;
+  for(const j of jets){
+    if(!jetOn(j))continue;
+    if(ball.x>j.x-ball.r*0.5&&ball.x<j.x+j.w+ball.r*0.5&&ball.y>j.y-ball.r*0.5&&ball.y<j.y+j.h+ball.r*0.5){
+      const k=G*1.25*(1+0.4*pf);ball.vx+=j.dx*k*dt;ball.vy+=j.dy*k*dt;   // puffed = bigger sail, pushed harder
+    }
+  }
   const drag=Math.exp(-dragK*dt);ball.vx*=drag;ball.vy*=drag;
   ball.x+=ball.vx*dt;ball.y+=ball.vy*dt;
   ball.r=targetR();const R=ball.r;
@@ -316,7 +365,6 @@ function step(dt){
       if(o.pod!=null){
         const imp=-(ball.vx*nx+ball.vy*ny);
         if((who==='fish'&&pf>0.45)||(who==='ball'&&imp>650)){popPod(o.pod);break}
-        if(!hinted[who]&&imp>80){hinted[who]=1;show(who==='fish'?'Puff up to pop the bubbles!':'Smash into the bubbles harder!')}
       }
       collide(nx,ny,R+rr-d,C,E);
     }
@@ -372,6 +420,7 @@ function drawTank(dt){
   if(Math.random()<dt*5)bubbles.push({x:T.x+T.w*(0.08+Math.random()*0.84),y:T.y+T.h,r:2+Math.random()*5,v:30+Math.random()*50});
   ctx.strokeStyle='rgba(230,255,255,.6)';ctx.lineWidth=1.5;
   bubbles=bubbles.filter(b=>{b.y-=b.v*dt;b.x+=Math.sin(tm*3+b.r)*0.4;ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,7);ctx.stroke();return b.y>T.y});
+  drawJets();
   for(const o of obs)o.pod!=null?null:o.t==='c'?drawRock(o):drawBar(o);
   drawFood(dt);
   ctx.restore();
@@ -395,6 +444,41 @@ function drawFood(dt){
   }
   parts=parts.filter(q=>{q.life-=dt;q.x+=q.vx*dt;q.y+=q.vy*dt;q.vx*=0.92;q.vy*=0.92;
     ctx.fillStyle=q.c+Math.max(0,q.life*2)+')';ctx.beginPath();ctx.arc(q.x,q.y,3,0,7);ctx.fill();return q.life>0});
+}
+function drawJets(){
+  for(const j of jets){
+    const on=jetOn(j),warn=jetWarn(j),horiz=j.dx!==0;
+    if(on){
+      ctx.fillStyle='rgba(220,250,255,.12)';ctx.fillRect(j.x,j.y,j.w,j.h);
+      ctx.strokeStyle='rgba(240,255,255,.75)';ctx.lineWidth=3;ctx.lineCap='round';
+      const len=horiz?j.w:j.h,cross=horiz?j.h:j.w,n=9;
+      for(let i=0;i<n;i++){
+        const c=(i+0.5)/n*cross,off=((tm*520+i*97)%len);
+        const a=horiz?(j.dx>0?off:len-off):(j.dy<0?len-off:off),seg=40;
+        ctx.beginPath();
+        if(horiz){const x=j.x+a;ctx.moveTo(x,j.y+c);ctx.lineTo(x-j.dx*seg,j.y+c)}
+        else{const y=j.y+a;ctx.moveTo(j.x+c,y);ctx.lineTo(j.x+c,y-j.dy*seg)}
+        ctx.stroke();
+      }
+    }
+    // nozzle on the wall it blows from
+    const nz=horiz?{x:j.dx>0?T.x-4:T.x+T.w-14,y:j.y+j.h*0.2,w:18,h:j.h*0.6}:{x:j.x+j.w*0.2,y:T.y+T.h-14,w:j.w*0.6,h:18};
+    ctx.fillStyle=on?'#ffd36b':warn&&Math.sin(tm*30)>0?'#ff6b8a':'#3d5866';
+    rr(nz.x,nz.y,nz.w,nz.h,7);ctx.fill();
+  }
+}
+function drawHints(){
+  for(const o of obs){
+    if(o.pod==null)continue;
+    const near=Math.hypot(ball.x-o.x,ball.y-o.y)<o.r+ball.r+U*0.14;
+    const able=who==='fish'&&ball.puff>0.45;
+    if(!near||able)continue;
+    const txt=who==='fish'?'Puff!':'Smash!',y=o.y-o.r-16+Math.sin(tm*8)*3;
+    ctx.font='700 '+(17+Math.sin(tm*8)*1.5)+'px "Baloo 2",system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+    const w=ctx.measureText(txt).width+18;
+    ctx.fillStyle='#ffd36b';rr(o.x-w/2,y-13,w,26,13);ctx.fill();
+    ctx.fillStyle='#2a1a00';ctx.fillText(txt,o.x,y+1);
+  }
 }
 function drawStats(){
   if(!started)return;
@@ -526,7 +610,7 @@ function frame(now){
   const dt=Math.min(0.05,(now-last)/1000);last=now;tm+=dt;
   const n=Math.ceil(dt/0.004);for(let i=0;i<n;i++)step(dt/n);
   if(running)clock+=dt;
-  drawTank(dt);who==='fish'?drawFish():drawBall();drawGlass();drawStats();
+  drawTank(dt);who==='fish'?drawFish():drawBall();drawGlass();drawHints();drawStats();
   requestAnimationFrame(frame);
 }
 addEventListener('resize',resize);
