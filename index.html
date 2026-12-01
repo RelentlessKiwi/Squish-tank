@@ -81,7 +81,7 @@ button:focus-visible{outline:3px solid #ffd36b;outline-offset:2px}
 <div class="start" id="start">
   <div class="card">
     <h1>Squish Tank</h1>
-    <p>Tilt to steer, gobble every pellet as fast as you can. Puffer: tap the tank to puff up.</p>
+    <p>Tilt to steer, gobble every pellet as fast as you can. Tap the tank: the puffer puffs up, the ball dashes.</p>
     <div class="pick">
       <button id="pBall" aria-pressed="false">Jelly ball</button>
       <button id="pFish" aria-pressed="true">Puffer fish</button>
@@ -269,7 +269,7 @@ B('lv').onclick=openMenu;
 B('again').onclick=()=>buildLevel(true);
 B('next').onclick=()=>level<3?setLevel(level+1):openMenu();
 function setLevel(n){level=n;B('lv').textContent='Lv '+n;buildLevel(true);
-  show(n===1?'Level 1 — eat all 8 pellets':n===2?(who==='fish'?'Puff to pop bubbles, deflate to fit the gap':'Smash bubbles, squeeze through the gap'):'Ride the jets — they switch on and off')}
+  show(n===1?'Level 1 — eat all 8 pellets':n===2?(who==='fish'?'Puff to pop bubbles, deflate to fit the gap':'Tap to dash into bubbles, squeeze through the gap'):'Ride the jets — they switch on and off')}
 B('cal').onclick=()=>{base={...sensor};show(gotSensor?'This hold is now flat':'Tilt sensor not active')};
 B('snd').onclick=()=>{soundOn=!soundOn;B('snd').setAttribute('aria-pressed',soundOn);audio()};
 setWho('fish');renderMenu();
@@ -289,8 +289,20 @@ function boing(v){
 }
 
 // ---------- puffer ----------
+// ball: tap to dash — a squishy launch in the direction you're tilting
+function dash(){
+  if(ball.dashCd>0)return;
+  let dx=grav.x,dy=grav.y,m=Math.hypot(dx,dy);
+  if(m<0.12){dx=ball.vx;dy=ball.vy;m=Math.hypot(dx,dy)}
+  if(m<1){dx=0;dy=-1;m=1}
+  dx/=m;dy/=m;
+  const along=ball.vx*dx+ball.vy*dy,boost=Math.max(0,1250-along);
+  ball.vx+=dx*boost;ball.vy+=dy*boost;
+  ball.dash=0.55;ball.dashCd=0.7;ball.sa=Math.atan2(dy,dx);ball.sv-=6;   // stretch out along the dash
+  tone(300,900,0.18,0.22,'sawtooth');
+}
 function puffUp(){
-  if(who!=='fish')return;
+  if(who==='ball')return dash();
   if(ball.puffT<=0)tone(220,700,0.25,0.18,'triangle');
   ball.puffT=3.2;            // seconds before it starts to let the air out
   ball.pv+=6;                // springy inflate with a little overshoot
@@ -364,7 +376,7 @@ function step(dt){
       const nx=dx/d,ny=dy/d;
       if(o.pod!=null){
         const imp=-(ball.vx*nx+ball.vy*ny);
-        if((who==='fish'&&pf>0.45)||(who==='ball'&&imp>650)){popPod(o.pod);break}
+        if((who==='fish'&&pf>0.45)||(who==='ball'&&(ball.dash>0||imp>450))){popPod(o.pod);break}
       }
       collide(nx,ny,R+rr-d,C,E);
     }
@@ -389,7 +401,7 @@ function step(dt){
   const pitch=sp>60?Math.max(-0.6,Math.min(0.6,Math.atan2(ball.vy,Math.abs(ball.vx)+30))):0;
   ball.face+=(pitch-ball.face)*Math.min(1,dt*5);
   ball.tail+=dt*(4+Math.min(14,sp/60));
-  ball.dizzy=Math.max(0,ball.dizzy-dt);ball.chomp=Math.max(0,(ball.chomp||0)-dt);
+  ball.dizzy=Math.max(0,ball.dizzy-dt);ball.dash=Math.max(0,(ball.dash||0)-dt);ball.dashCd=Math.max(0,(ball.dashCd||0)-dt);ball.chomp=Math.max(0,(ball.chomp||0)-dt);
 }
 
 // ---------- drawing ----------
@@ -471,9 +483,9 @@ function drawHints(){
   for(const o of obs){
     if(o.pod==null)continue;
     const near=Math.hypot(ball.x-o.x,ball.y-o.y)<o.r+ball.r+U*0.14;
-    const able=who==='fish'&&ball.puff>0.45;
+    const able=who==='fish'?ball.puff>0.45:ball.dash>0;
     if(!near||able)continue;
-    const txt=who==='fish'?'Puff!':'Smash!',y=o.y-o.r-16+Math.sin(tm*8)*3;
+    const txt=who==='fish'?'Puff!':'Tap to dash!',y=o.y-o.r-16+Math.sin(tm*8)*3;
     ctx.font='700 '+(17+Math.sin(tm*8)*1.5)+'px "Baloo 2",system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
     const w=ctx.measureText(txt).width+18;
     ctx.fillStyle='#ffd36b';rr(o.x-w/2,y-13,w,26,13);ctx.fill();
@@ -523,6 +535,12 @@ function drawShadow(){
 }
 function drawBall(){
   const R=ball.r,s=ball.s,sp=Math.hypot(ball.vx,ball.vy);
+  if(ball.dash>0){
+    const a=ball.dash/0.55,va=Math.atan2(ball.vy,ball.vx);
+    for(let i=1;i<=4;i++){ctx.fillStyle='rgba(255,140,170,'+(0.18*a*(1-i/5))+')';ctx.beginPath();
+      ctx.arc(ball.x-Math.cos(va)*R*0.55*i,ball.y-Math.sin(va)*R*0.55*i,R*(1-i*0.12),0,7);ctx.fill()}
+    ctx.strokeStyle='rgba(255,230,120,'+(0.9*a)+')';ctx.lineWidth=4;ctx.beginPath();ctx.arc(ball.x,ball.y,R*1.12,0,7);ctx.stroke();
+  }
   drawShadow();ctx.save();squashAt();
   const st=Math.min(0.12,sp/9000)*(1-Math.min(1,Math.abs(s)*5)),va=Math.atan2(ball.vy,ball.vx);
   ctx.rotate(va);ctx.scale(1+st,1-st);ctx.rotate(-va);
