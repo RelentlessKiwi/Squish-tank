@@ -35,6 +35,8 @@ button:focus-visible{outline:3px solid #ffd36b;outline-offset:2px}
 .card p{margin:0 0 18px;font-size:16px;opacity:.85}
 .card button{background:var(--acc);border-color:var(--acc);color:#2a0612;font-size:20px;min-height:54px;width:100%}
 .hidden{display:none}
+.card .stars{font-size:46px;line-height:1;color:#ffd36b;letter-spacing:6px;margin:4px 0 8px!important;opacity:1!important}
+#win .pick button{font-size:17px}
 .pick{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
 .card .pick button{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.25);color:var(--ink);font-size:17px;min-height:48px}
 .card .pick button[aria-pressed=true]{background:#ffd36b;border-color:#ffd36b;color:#2a1a00}
@@ -55,10 +57,18 @@ button:focus-visible{outline:3px solid #ffd36b;outline-offset:2px}
   </div>
 </div>
 <div class="note" id="note">Tilt your phone to roll the ball</div>
+<div class="start hidden" id="win">
+  <div class="card">
+    <h1 id="wT">All eaten!</h1>
+    <p class="stars" id="wS"></p>
+    <p id="wM"></p>
+    <div class="pick"><button id="again">Again</button><button id="next">Level 2</button></div>
+  </div>
+</div>
 <div class="start" id="start">
   <div class="card">
     <h1>Squish Tank</h1>
-    <p>Tilt your iPhone to slosh your friend around the tank. Puffer fish: tap the tank to puff up. No tilt sensor? Drag towards where you want it to fall.</p>
+    <p>Tilt your iPhone to steer your friend round the tank and gobble every food pellet, as fast as you can. Puffer fish: tap the tank to puff up. No tilt sensor? Drag towards where you want it to fall.</p>
     <div class="pick">
       <button id="pBall" aria-pressed="false">Jelly ball</button>
       <button id="pFish" aria-pressed="true">Puffer fish</button>
@@ -73,6 +83,8 @@ const cv=document.getElementById('c'),ctx=cv.getContext('2d');
 const note=document.getElementById('note'),hud=document.querySelector('.hud');
 let W=0,H=0,DPR=1,T={x:0,y:0,w:0,h:0},U=300;
 let level=1,obs=[],bubbles=[],weeds=[];
+let pellets=[],pods=[],parts=[],started=false,running=false,clock=0,hinted={};
+const STARS={1:[15,30],2:[40,70]};   // seconds for 3 and 2 stars
 let who='fish';
 const ball={x:0,y:0,vx:0,vy:0,r:40,s:0,sv:0,sa:0,ct:9,blink:0,
   puff:0,pv:0,puffT:0,face:0,flip:1,dizzy:0,tail:0};
@@ -98,16 +110,69 @@ function resize(){
   buildLevel(false);
   weeds=[0.06,0.11,0.86,0.93].map((f,i)=>({x:T.x+T.w*f,h:T.h*(0.16+0.06*(i%2)),ph:i*1.7}));
 }
-function buildLevel(reset){
+const prR=()=>U*0.03, podR=()=>U*0.08;
+// the gap in Level 2's log wall: fits a deflated fish (or the ball), not a puffed fish
+const gapW=()=>who==='ball'?rBall()*2*1.3:rFishD()*2*1.4;
+function geometry(){
   obs=[];
   if(level===2){
-    obs.push({t:'c',x:T.x+T.w*0.26,y:T.y+T.h*0.28,r:U*0.09});
-    obs.push({t:'c',x:T.x+T.w*0.76,y:T.y+T.h*0.64,r:U*0.11});
-    obs.push({t:'c',x:T.x+T.w*0.2,y:T.y+T.h*0.82,r:U*0.065});
-    obs.push({t:'r',x:T.x+T.w*0.6,y:T.y+T.h*0.06,w:Math.max(16,T.w*0.06),h:T.h*0.2,kind:'coral'});
-    obs.push({t:'r',x:T.x+T.w*0.04,y:T.y+T.h*0.55,w:T.w*0.34,h:Math.max(14,T.h*0.03),kind:'log'});
+    const gy=T.y+T.h*0.5,th=Math.max(14,T.h*0.03),gw=gapW(),gx=T.x+T.w*0.7-gw/2;
+    obs.push({t:'r',x:T.x,y:gy,w:gx-T.x,h:th,kind:'log'});
+    obs.push({t:'r',x:gx+gw,y:gy,w:T.x+T.w-gx-gw,h:th,kind:'log'});
+    obs.push({t:'c',x:T.x+T.w*0.28,y:T.y+T.h*0.25,r:U*0.09});
+    obs.push({t:'c',x:T.x+T.w*0.72,y:T.y+T.h*0.76,r:U*0.1});
+    obs.push({t:'r',x:T.x+T.w*0.6,y:T.y,w:Math.max(16,T.w*0.06),h:T.h*0.17,kind:'coral'});
+    pods.forEach((p,i)=>{if(!p.popped)obs.push({t:'c',pod:i,x:T.x+T.w*p.fx,y:T.y+T.h*p.fy,r:podR()})});
   }
-  if(reset){ball.x=T.x+T.w*0.5;ball.y=T.y+T.h*0.45;ball.vx=ball.vy=0;ball.s=ball.sv=0}
+}
+function clearOf(x,y,m){
+  for(const o of obs){
+    let qx,qy,rr;
+    if(o.t==='c'){qx=o.x;qy=o.y;rr=o.r}else{qx=Math.max(o.x,Math.min(x,o.x+o.w));qy=Math.max(o.y,Math.min(y,o.y+o.h));rr=0}
+    if(Math.hypot(x-qx,y-qy)<rr+m)return false;
+  }
+  for(const p of pellets)if(Math.hypot(x-(T.x+T.w*p.fx),y-(T.y+T.h*p.fy))<U*0.14)return false;
+  return Math.hypot(x-ball.x,y-ball.y)>U*0.25;
+}
+function scatter(n,y0,y1){
+  for(let k=0,tries=0;k<n&&tries<400;tries++){
+    const fx=0.08+Math.random()*0.84,fy=y0+Math.random()*(y1-y0);
+    if(clearOf(T.x+T.w*fx,T.y+T.h*fy,prR()+U*0.06)){pellets.push({fx,fy,got:false,pod:-1});k++}
+  }
+}
+function buildLevel(reset){
+  if(!T.w)return;
+  if(reset){
+    ball.x=T.x+T.w*(level===2?0.55:0.5);ball.y=T.y+T.h*(level===2?0.36:0.45);ball.vx=ball.vy=0;ball.s=ball.sv=0;
+    pellets=[];pods=[];parts=[];
+    if(level===2)pods=[{fx:0.13,fy:0.08,popped:false},{fx:0.87,fy:0.4,popped:false},{fx:0.14,fy:0.88,popped:false}];
+    geometry();
+    if(level===1)scatter(8,0.06,0.93);
+    else{scatter(3,0.06,0.44);scatter(2,0.58,0.93);pods.forEach((p,i)=>pellets.push({fx:p.fx,fy:p.fy,got:false,pod:i}))}
+    clock=0;running=started;B('win').classList.add('hidden');
+  }else geometry();
+}
+function popPod(i){
+  const p=pods[i];p.popped=true;geometry();
+  const x=T.x+T.w*p.fx,y=T.y+T.h*p.fy;
+  for(let k=0;k<14;k++){const a=k/14*6.28;parts.push({x:x+Math.cos(a)*podR(),y:y+Math.sin(a)*podR(),vx:Math.cos(a)*120,vy:Math.sin(a)*120,life:0.5,c:'rgba(220,250,255,'})}
+  tone(1100,260,0.12,0.25,'triangle');
+}
+function eat(p){
+  p.got=true;const x=T.x+T.w*p.fx,y=T.y+T.h*p.fy;ball.chomp=0.25;
+  for(let k=0;k<10;k++){const a=Math.random()*6.28,v=60+Math.random()*120;parts.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,life:0.45,c:'rgba(255,190,90,'})}
+  tone(520,980,0.1,0.18,'square');
+  if(pellets.every(q=>q.got))win();
+}
+function win(){
+  running=false;const t=clock,[a,b]=STARS[level],st=t<=a?3:t<=b?2:1,key='sq-best-'+level+'-'+who;
+  let best=null;try{best=parseFloat(localStorage.getItem(key))||null;if(!best||t<best)localStorage.setItem(key,t)}catch(_){}
+  B('wT').textContent=st===3?'Super speedy!':st===2?'All eaten!':'Tummy full!';
+  B('wS').textContent='★'.repeat(st)+'☆'.repeat(3-st);
+  B('wM').textContent=t.toFixed(1)+'s'+(best&&best<t?' · best '+best.toFixed(1)+'s':best?' · new best!':'')+(st<3?' · 3 stars under '+a+'s':'');
+  B('next').textContent=level===1?'Level 2':'Level 1';
+  setTimeout(()=>B('win').classList.remove('hidden'),350);
+  tone(520,1040,0.35,0.2,'triangle');
 }
 
 // ---------- input ----------
@@ -153,12 +218,14 @@ addEventListener('keydown',e=>{keys[e.key]=1;if(e.key===' ')puffUp()});addEventL
 
 const B=id=>document.getElementById(id);
 function setWho(w){who=w;B('pBall').setAttribute('aria-pressed',w==='ball');B('pFish').setAttribute('aria-pressed',w==='fish');
-  B('who').textContent=w==='ball'?'Ball':'Puffer';ball.puff=0;ball.pv=0;ball.puffT=0}
+  B('who').textContent=w==='ball'?'Ball':'Puffer';ball.puff=0;ball.pv=0;ball.puffT=0;buildLevel(true)}
 B('pBall').onclick=()=>setWho('ball');B('pFish').onclick=()=>setWho('fish');
 B('who').onclick=()=>{setWho(who==='ball'?'fish':'ball');show(who==='fish'?'Puffer fish — tap the tank to puff up':'Jelly ball')};
-B('go').onclick=()=>{B('start').classList.add('hidden');audio();enableTilt()};
+B('go').onclick=()=>{B('start').classList.add('hidden');audio();enableTilt();started=true;buildLevel(true)};
+B('again').onclick=()=>buildLevel(true);
+B('next').onclick=()=>setLevel(level===1?2:1);
 function setLevel(n){level=n;B('l1').setAttribute('aria-pressed',n===1);B('l2').setAttribute('aria-pressed',n===2);buildLevel(true);
-  show(n===1?'Level 1 — open water':'Level 2 — mind the rocks, coral and log')}
+  show(n===1?'Level 1 — eat all 8 pellets':who==='fish'?'Level 2 — puff to pop bubbles, deflate to fit the gap':'Level 2 — smash bubbles, squeeze through the gap')}
 B('l1').onclick=()=>setLevel(1);B('l2').onclick=()=>setLevel(2);
 B('cal').onclick=()=>{base={...sensor};show(gotSensor?'This hold is now flat':'Tilt sensor not active')};
 B('snd').onclick=()=>{soundOn=!soundOn;B('snd').setAttribute('aria-pressed',soundOn);audio()};
@@ -243,7 +310,20 @@ function step(dt){
     if(o.t==='c'){qx=o.x;qy=o.y;rr=o.r}
     else{qx=Math.max(o.x,Math.min(ball.x,o.x+o.w));qy=Math.max(o.y,Math.min(ball.y,o.y+o.h));rr=0}
     let dx=ball.x-qx,dy=ball.y-qy,d=Math.hypot(dx,dy);
-    if(d<R+rr){if(d<1e-4){dx=0;dy=-1;d=1}collide(dx/d,dy/d,R+rr-d,C,E)}
+    if(d<R+rr){
+      if(d<1e-4){dx=0;dy=-1;d=1}
+      const nx=dx/d,ny=dy/d;
+      if(o.pod!=null){
+        const imp=-(ball.vx*nx+ball.vy*ny);
+        if((who==='fish'&&pf>0.45)||(who==='ball'&&imp>650)){popPod(o.pod);break}
+        if(!hinted[who]&&imp>80){hinted[who]=1;show(who==='fish'?'Puff up to pop the bubbles!':'Smash into the bubbles harder!')}
+      }
+      collide(nx,ny,R+rr-d,C,E);
+    }
+  }
+  for(const p of pellets){
+    if(p.got||(p.pod>=0&&!pods[p.pod].popped))continue;
+    if(Math.hypot(ball.x-(T.x+T.w*p.fx),ball.y-(T.y+T.h*p.fy))<R*0.95+prR())eat(p);
   }
   // resting squash from gravity pressing into a surface
   let press=0,pa=ball.sa;
@@ -261,7 +341,7 @@ function step(dt){
   const pitch=sp>60?Math.max(-0.6,Math.min(0.6,Math.atan2(ball.vy,Math.abs(ball.vx)+30))):0;
   ball.face+=(pitch-ball.face)*Math.min(1,dt*5);
   ball.tail+=dt*(4+Math.min(14,sp/60));
-  ball.dizzy=Math.max(0,ball.dizzy-dt);
+  ball.dizzy=Math.max(0,ball.dizzy-dt);ball.chomp=Math.max(0,(ball.chomp||0)-dt);
 }
 
 // ---------- drawing ----------
@@ -292,8 +372,39 @@ function drawTank(dt){
   if(Math.random()<dt*5)bubbles.push({x:T.x+T.w*(0.08+Math.random()*0.84),y:T.y+T.h,r:2+Math.random()*5,v:30+Math.random()*50});
   ctx.strokeStyle='rgba(230,255,255,.6)';ctx.lineWidth=1.5;
   bubbles=bubbles.filter(b=>{b.y-=b.v*dt;b.x+=Math.sin(tm*3+b.r)*0.4;ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,7);ctx.stroke();return b.y>T.y});
-  for(const o of obs)o.t==='c'?drawRock(o):drawBar(o);
+  for(const o of obs)o.pod!=null?null:o.t==='c'?drawRock(o):drawBar(o);
+  drawFood(dt);
   ctx.restore();
+}
+function drawFood(dt){
+  const pr=prR();
+  for(const p of pellets){
+    if(p.got)continue;
+    const x=T.x+T.w*p.fx,y=T.y+T.h*p.fy+Math.sin(tm*2+p.fx*9)*3,inPod=p.pod>=0&&!pods[p.pod].popped;
+    const g=ctx.createRadialGradient(x-pr*0.3,y-pr*0.3,pr*0.1,x,y,pr);
+    g.addColorStop(0,'#ffd9a0');g.addColorStop(1,'#d9822b');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,pr,0,7);ctx.fill();
+    if(!inPod){ctx.strokeStyle='rgba(255,240,200,'+(0.35+0.3*Math.sin(tm*4+p.fy*7))+')';ctx.lineWidth=2;ctx.beginPath();ctx.arc(x,y,pr*1.7,0,7);ctx.stroke()}
+  }
+  for(const o of obs){
+    if(o.pod==null)continue;
+    const w=1+Math.sin(tm*3+o.pod)*0.04;
+    ctx.fillStyle='rgba(200,245,255,.18)';ctx.strokeStyle='rgba(230,255,255,.8)';ctx.lineWidth=2.5;
+    ctx.beginPath();ctx.ellipse(o.x,o.y,o.r*w,o.r/w,0,0,7);ctx.fill();ctx.stroke();
+    ctx.fillStyle='rgba(255,255,255,.7)';ctx.beginPath();ctx.ellipse(o.x-o.r*0.4,o.y-o.r*0.45,o.r*0.22,o.r*0.1,-0.6,0,7);ctx.fill();
+  }
+  parts=parts.filter(q=>{q.life-=dt;q.x+=q.vx*dt;q.y+=q.vy*dt;q.vx*=0.92;q.vy*=0.92;
+    ctx.fillStyle=q.c+Math.max(0,q.life*2)+')';ctx.beginPath();ctx.arc(q.x,q.y,3,0,7);ctx.fill();return q.life>0});
+}
+function drawStats(){
+  if(!started)return;
+  const left=pellets.filter(p=>!p.got).length,total=pellets.length;
+  ctx.font='700 18px "Baloo 2",system-ui,sans-serif';ctx.textBaseline='middle';
+  const y=T.y+24;
+  ctx.fillStyle='rgba(4,30,44,.55)';rr(T.x+12,y-15,96,30,15);ctx.fill();rr(T.x+T.w-92,y-15,80,30,15);ctx.fill();
+  ctx.fillStyle='#e9963a';ctx.beginPath();ctx.arc(T.x+30,y,7,0,7);ctx.fill();
+  ctx.fillStyle='#f3fbff';ctx.textAlign='left';ctx.fillText((total-left)+' / '+total,T.x+44,y+1);
+  ctx.textAlign='right';ctx.fillText(clock.toFixed(1)+'s',T.x+T.w-24,y+1);
 }
 function drawRock(o){
   ctx.fillStyle='rgba(0,0,0,.22)';ctx.beginPath();ctx.ellipse(o.x,o.y+o.r*0.2,o.r*1.02,o.r*0.98,0,0,7);ctx.fill();
@@ -396,7 +507,7 @@ function drawFish(){
     ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(ex+er*0.4,ey-er*0.15,er*0.16,0,7);ctx.fill();
   }
   // mouth: small "o", wider when puffed or squashed
-  const mo=R*(0.05+0.05*pf+0.06*Math.max(0,s));
+  const mo=R*(0.05+0.05*pf+0.06*Math.max(0,s)+0.5*(ball.chomp||0));
   ctx.fillStyle='#8a3b1a';ctx.beginPath();ctx.ellipse(R*bx*0.9,R*by*0.12,mo*0.8,mo,0,0,7);ctx.fill();
   // cheeks
   ctx.fillStyle='rgba(255,120,120,.35)';ctx.beginPath();ctx.ellipse(R*bx*0.55,R*by*0.25,R*0.11,R*0.07,0,0,7);ctx.fill();
@@ -414,7 +525,8 @@ let last=performance.now();
 function frame(now){
   const dt=Math.min(0.05,(now-last)/1000);last=now;tm+=dt;
   const n=Math.ceil(dt/0.004);for(let i=0;i<n;i++)step(dt/n);
-  drawTank(dt);who==='fish'?drawFish():drawBall();drawGlass();
+  if(running)clock+=dt;
+  drawTank(dt);who==='fish'?drawFish():drawBall();drawGlass();drawStats();
   requestAnimationFrame(frame);
 }
 addEventListener('resize',resize);
