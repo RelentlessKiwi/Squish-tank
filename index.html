@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Squish Tank</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: playful, toy-like, calm water
+   IDEA: a real glass aquarium you hold in your hands
+   PICTURE: the tank itself fills the screen, jelly ball with a face
+   COLOUR and TYPE: deep teal water, sand, coral-pink ball; Baloo 2
+   LAYOUT: full-bleed tank, slim HUD pills on top, start card centred */
+:root{color-scheme:dark;--ink:#f3fbff;--pill:rgba(6,30,44,.55);--acc:#ff6b8a}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#04202e;color:var(--ink);overflow:hidden;
+  font:16px/1.4 "Baloo 2",system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+.hud{position:fixed;left:0;right:0;top:0;display:flex;gap:8px;justify-content:space-between;align-items:center;
+  padding:calc(env(safe-area-inset-top) + 10px) 14px 0;pointer-events:none;flex-wrap:wrap}
+.grp{display:flex;gap:6px;pointer-events:auto}
+button{font:inherit;font-weight:700;color:var(--ink);background:var(--pill);border:1px solid rgba(255,255,255,.18);
+  border-radius:22px;min-height:44px;padding:0 16px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);cursor:pointer}
+button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#2a0612}
+button:focus-visible{outline:3px solid #ffd36b;outline-offset:2px}
+.note{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 16px);transform:translateX(-50%);
+  background:var(--pill);padding:6px 14px;border-radius:16px;font-size:14px;white-space:nowrap;pointer-events:none;
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);transition:opacity .4s}
+.start{position:fixed;inset:0;display:grid;place-items:center;background:rgba(2,18,28,.55);z-index:5}
+.card{width:min(340px,86vw);text-align:center;padding:28px 24px;border-radius:28px;background:rgba(8,44,62,.85);
+  border:1px solid rgba(255,255,255,.15);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.card h1{margin:0 0 6px;font-size:40px;line-height:1.05}
+.card p{margin:0 0 18px;font-size:16px;opacity:.85}
+.card button{background:var(--acc);border-color:var(--acc);color:#2a0612;font-size:20px;min-height:54px;width:100%}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hud">
+  <div class="grp">
+    <button id="l1" aria-pressed="true">Level 1</button>
+    <button id="l2" aria-pressed="false">Level 2</button>
+  </div>
+  <div class="grp">
+    <button id="cal" title="Make the current hold the 'level' position">Level here</button>
+    <button id="snd" aria-pressed="true" aria-label="Sound">♪</button>
+  </div>
+</div>
+<div class="note" id="note">Tilt your phone to roll the ball</div>
+<div class="start" id="start">
+  <div class="card">
+    <h1>Squish Tank</h1>
+    <p>Tilt your iPhone to slosh the jelly ball around the tank. No tilt sensor? Drag your finger in the direction you want it to fall.</p>
+    <button id="go">Start</button>
+  </div>
+</div>
+<script>
+{
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const note=document.getElementById('note');
+let W=0,H=0,DPR=1,T={x:0,y:0,w:0,h:0},R=30;
+let level=1,obs=[],bubbles=[],weeds=[];
+const ball={x:0,y:0,vx:0,vy:0,s:0,sv:0,sa:0,s0:0,blink:0};
+const G=2200;                 // px/s² at full tilt
+let grav={x:0,y:0},sensor={x:0,y:0},base={x:0,y:0},touchG=null,keyG={x:0,y:0},useSensor=false,gotSensor=false;
+let soundOn=true,actx=null,lastBoing=0;
+
+// ---------- layout ----------
+function resize(){
+  DPR=Math.min(devicePixelRatio||1,3);W=innerWidth;H=innerHeight;
+  cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0);
+  const m=Math.max(10,Math.min(W,H)*0.035);
+  T={x:m,y:m+52,w:W-2*m,h:H-2*m-52};
+  const oldR=R;R=Math.max(18,Math.min(T.w,T.h)*0.075);
+  if(!ball.x){ball.x=T.x+T.w/2;ball.y=T.y+T.h*0.45}
+  ball.x=Math.min(Math.max(ball.x,T.x+R),T.x+T.w-R);ball.y=Math.min(Math.max(ball.y,T.y+R),T.y+T.h-R);
+  buildLevel(false);
+  weeds=[0.06,0.11,0.86,0.93].map((f,i)=>({x:T.x+T.w*f,h:T.h*(0.16+0.06*(i%2)),ph:i*1.7}));
+}
+function buildLevel(reset){
+  const u=Math.min(T.w,T.h);
+  obs=[];
+  if(level===2){
+    obs.push({t:'c',x:T.x+T.w*0.28,y:T.y+T.h*0.30,r:u*0.10});
+    obs.push({t:'c',x:T.x+T.w*0.74,y:T.y+T.h*0.62,r:u*0.12});
+    obs.push({t:'c',x:T.x+T.w*0.22,y:T.y+T.h*0.80,r:u*0.07});
+    obs.push({t:'r',x:T.x+T.w*0.58,y:T.y+T.h*0.10,w:Math.max(16,T.w*0.07),h:T.h*0.24,kind:'coral'});
+    obs.push({t:'r',x:T.x+T.w*0.06,y:T.y+T.h*0.53,w:T.w*0.36,h:Math.max(14,T.h*0.035),kind:'log'});
+  }
+  if(reset){ball.x=T.x+T.w*0.5;ball.y=T.y+T.h*0.42;ball.vx=ball.vy=0;ball.s=ball.sv=0}
+}
+
+// ---------- input ----------
+function onOrient(e){
+  if(e.beta==null)return;gotSensor=true;
+  const b=e.beta*Math.PI/180,g=e.gamma*Math.PI/180;
+  // gravity projected into the screen plane (portrait): x right, y down
+  let gx=Math.cos(b)*Math.sin(g),gy=Math.sin(b);
+  const a=((screen.orientation&&screen.orientation.angle)||window.orientation||0)*Math.PI/180;
+  const c=Math.cos(a),s=Math.sin(a);
+  sensor={x:gx*c+gy*s,y:-gx*s+gy*c};
+}
+async function enableTilt(){
+  try{
+    if(typeof DeviceOrientationEvent!=='undefined'&&typeof DeviceOrientationEvent.requestPermission==='function'){
+      const r=await DeviceOrientationEvent.requestPermission();if(r!=='granted')throw 0;
+    }
+    addEventListener('deviceorientation',onOrient);
+  }catch(_){}
+  setTimeout(()=>{
+    useSensor=gotSensor;
+    show(useSensor?'Tilt your phone to roll the ball':'No tilt sensor here — drag on the tank to tilt it');
+  },1200);
+}
+function show(t){note.textContent=t;note.style.opacity=1;clearTimeout(show.t);show.t=setTimeout(()=>note.style.opacity=0,4000)}
+function pt(e){
+  const cx=T.x+T.w/2,cy=T.y+T.h/2;
+  let x=(e.clientX-cx)/(T.w/2),y=(e.clientY-cy)/(T.h/2);
+  const m=Math.hypot(x,y);if(m>1){x/=m;y/=m}
+  touchG={x,y};
+}
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);pt(e)});
+cv.addEventListener('pointermove',e=>{if(touchG)pt(e)});
+['pointerup','pointercancel'].forEach(n=>cv.addEventListener(n,()=>touchG=null));
+const keys={};
+addEventListener('keydown',e=>{keys[e.key]=1});addEventListener('keyup',e=>{keys[e.key]=0});
+
+document.getElementById('go').onclick=()=>{
+  document.getElementById('start').classList.add('hidden');audio();enableTilt();
+};
+const L1=document.getElementById('l1'),L2=document.getElementById('l2');
+function setLevel(n){level=n;L1.setAttribute('aria-pressed',n===1);L2.setAttribute('aria-pressed',n===2);buildLevel(true);
+  show(n===1?'Level 1 — just you and the ball':'Level 2 — mind the rocks, coral and log')}
+L1.onclick=()=>setLevel(1);L2.onclick=()=>setLevel(2);
+document.getElementById('cal').onclick=()=>{base={...sensor};show(gotSensor?'Levelled — this hold is now flat':'Tilt sensor not active')};
+const S=document.getElementById('snd');S.onclick=()=>{soundOn=!soundOn;S.setAttribute('aria-pressed',soundOn);audio()};
+
+// ---------- sound ----------
+function audio(){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume()}catch(_){}}
+function boing(v){
+  if(!soundOn||!actx)return;const now=actx.currentTime;if(now-lastBoing<0.06)return;lastBoing=now;
+  const vol=Math.min(0.35,v/3000),o=actx.createOscillator(),g=actx.createGain();
+  const f=180+Math.random()*40+Math.min(200,v*0.06);
+  o.type='sine';o.frequency.setValueAtTime(f*1.6,now);o.frequency.exponentialRampToValueAtTime(f*0.55,now+0.22);
+  g.gain.setValueAtTime(vol,now);g.gain.exponentialRampToValueAtTime(0.0001,now+0.28);
+  o.connect(g).connect(actx.destination);o.start(now);o.stop(now+0.3);
+}
+
+// ---------- physics ----------
+const E=0.72;  // bounciness
+function hit(nx,ny,impact){
+  if(impact>40){
+    ball.sa=Math.atan2(ny,nx);
+    ball.sv+=Math.min(9,impact*0.0042);
+    if(impact>120)boing(impact);
+  }
+}
+function collide(nx,ny,pen,contacts){
+  ball.x+=nx*pen;ball.y+=ny*pen;
+  const vn=ball.vx*nx+ball.vy*ny;
+  if(vn<0){
+    hit(nx,ny,-vn);
+    ball.vx-=(1+E)*vn*nx;ball.vy-=(1+E)*vn*ny;
+    // a little grip along the surface
+    const tx=-ny,ty=nx,vt=ball.vx*tx+ball.vy*ty;ball.vx-=vt*0.04*tx;ball.vy-=vt*0.04*ty;
+  }
+  contacts.push([nx,ny]);
+}
+function step(dt){
+  // choose gravity source
+  let tx=0,ty=0;
+  if(touchG){tx=touchG.x;ty=touchG.y}
+  else if(useSensor){tx=sensor.x-base.x;ty=sensor.y-base.y}
+  tx+=(keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0);ty+=(keys.ArrowDown?1:0)-(keys.ArrowUp?1:0);
+  grav.x+=(tx-grav.x)*Math.min(1,dt*12);grav.y+=(ty-grav.y)*Math.min(1,dt*12);
+
+  ball.vx+=grav.x*G*dt;ball.vy+=grav.y*G*dt;
+  const drag=Math.exp(-0.55*dt);ball.vx*=drag;ball.vy*=drag;   // water resistance
+  ball.x+=ball.vx*dt;ball.y+=ball.vy*dt;
+
+  const C=[];
+  if(ball.x-R<T.x)collide(1,0,T.x-(ball.x-R),C);
+  if(ball.x+R>T.x+T.w)collide(-1,0,ball.x+R-(T.x+T.w),C);
+  if(ball.y-R<T.y)collide(0,1,T.y-(ball.y-R),C);
+  if(ball.y+R>T.y+T.h)collide(0,-1,ball.y+R-(T.y+T.h),C);
+  for(const o of obs){
+    let qx,qy,rr;
+    if(o.t==='c'){qx=o.x;qy=o.y;rr=o.r}
+    else{qx=Math.max(o.x,Math.min(ball.x,o.x+o.w));qy=Math.max(o.y,Math.min(ball.y,o.y+o.h));rr=0}
+    let dx=ball.x-qx,dy=ball.y-qy,d=Math.hypot(dx,dy);
+    if(d<R+rr){
+      if(d<1e-4){dx=0;dy=-1;d=1}
+      collide(dx/d,dy/d,R+rr-d,C);
+    }
+  }
+  // resting squash: how hard gravity presses the ball into whatever it touches
+  let press=0,pa=ball.sa;
+  for(const [nx,ny] of C){const p=-(grav.x*nx+grav.y*ny);if(p>press){press=p;pa=Math.atan2(ny,nx)}}
+  const target=Math.min(0.2,press*0.17);
+  if(press>0.05)ball.sa=pa;
+  // spring-damper wobble around the target squash
+  ball.sv+=(-(ball.s-target)*420-ball.sv*11)*dt;
+  ball.s+=ball.sv*dt;ball.s=Math.max(-0.3,Math.min(0.42,ball.s));
+}
+
+// ---------- drawing ----------
+let tm=0;
+function drawTank(){
+  // room behind
+  ctx.fillStyle='#062633';ctx.fillRect(0,0,W,H);
+  // water
+  const g=ctx.createLinearGradient(0,T.y,0,T.y+T.h);
+  g.addColorStop(0,'#1aa6b7');g.addColorStop(0.55,'#0d6f8a');g.addColorStop(1,'#0a4a63');
+  rr(T.x,T.y,T.w,T.h,18);ctx.fillStyle=g;ctx.fill();
+  ctx.save();rr(T.x,T.y,T.w,T.h,18);ctx.clip();
+  // light rays
+  ctx.globalAlpha=0.09;ctx.fillStyle='#e8ffff';
+  for(let i=0;i<5;i++){
+    const x=T.x+T.w*(0.1+i*0.22)+Math.sin(tm*0.4+i)*20;
+    ctx.beginPath();ctx.moveTo(x,T.y);ctx.lineTo(x+T.w*0.08,T.y);ctx.lineTo(x+T.w*0.2,T.y+T.h);ctx.lineTo(x+T.w*0.04,T.y+T.h);ctx.fill();
+  }
+  ctx.globalAlpha=1;
+  // sand
+  const sy=T.y+T.h*0.9;
+  ctx.fillStyle='#d9bf86';ctx.beginPath();ctx.moveTo(T.x,T.y+T.h);
+  for(let x=0;x<=T.w;x+=T.w/12)ctx.lineTo(T.x+x,sy+Math.sin(x*0.03)*6);
+  ctx.lineTo(T.x+T.w,T.y+T.h);ctx.fill();
+  ctx.fillStyle='#c7a96e';for(let i=0;i<40;i++){ctx.fillRect(T.x+(i*97%T.w),sy+12+(i*37%(T.h*0.08)),3,2)}
+  // seaweed
+  for(const w of weeds){
+    ctx.strokeStyle='#2f9e5c';ctx.lineWidth=7;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(w.x,T.y+T.h);
+    for(let k=1;k<=6;k++){const y=T.y+T.h-w.h*k/6;ctx.lineTo(w.x+Math.sin(tm*1.3+w.ph+k*0.8)*k*3,y)}
+    ctx.stroke();
+  }
+  // bubbles
+  if(Math.random()<0.08)bubbles.push({x:T.x+T.w*(0.08+Math.random()*0.84),y:T.y+T.h,r:2+Math.random()*5,v:30+Math.random()*50});
+  ctx.strokeStyle='rgba(230,255,255,.6)';ctx.lineWidth=1.5;
+  bubbles=bubbles.filter(b=>{b.y-=b.v/60;b.x+=Math.sin(tm*3+b.r)*0.4;ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,7);ctx.stroke();return b.y>T.y});
+  // obstacles
+  for(const o of obs)o.t==='c'?drawRock(o):drawBar(o);
+  ctx.restore();
+}
+function drawRock(o){
+  ctx.save();ctx.translate(o.x,o.y+o.r*0.08);ctx.fillStyle='rgba(0,0,0,.22)';ctx.beginPath();ctx.ellipse(0,o.r*0.15,o.r*1.02,o.r*0.98,0,0,7);ctx.fill();ctx.restore();
+  const g=ctx.createRadialGradient(o.x-o.r*0.35,o.y-o.r*0.4,o.r*0.1,o.x,o.y,o.r);
+  g.addColorStop(0,'#9fb3bd');g.addColorStop(0.6,'#5d7480');g.addColorStop(1,'#3a4c57');
+  ctx.fillStyle=g;ctx.beginPath();ctx.arc(o.x,o.y,o.r,0,7);ctx.fill();
+  ctx.fillStyle='rgba(80,160,90,.55)';ctx.beginPath();ctx.ellipse(o.x+o.r*0.25,o.y-o.r*0.65,o.r*0.35,o.r*0.12,-0.3,0,7);ctx.fill();
+}
+function drawBar(o){
+  if(o.kind==='log'){
+    const g=ctx.createLinearGradient(0,o.y,0,o.y+o.h);g.addColorStop(0,'#a67446');g.addColorStop(1,'#5e3b1f');
+    ctx.fillStyle=g;rr(o.x,o.y,o.w,o.h,o.h/2);ctx.fill();
+    ctx.strokeStyle='rgba(60,30,10,.5)';ctx.lineWidth=2;for(let x=o.x+20;x<o.x+o.w-10;x+=34){ctx.beginPath();ctx.moveTo(x,o.y+o.h*0.3);ctx.lineTo(x+14,o.y+o.h*0.3);ctx.stroke()}
+  }else{
+    const g=ctx.createLinearGradient(o.x,0,o.x+o.w,0);g.addColorStop(0,'#ff9a7a');g.addColorStop(1,'#d9536b');
+    ctx.fillStyle=g;rr(o.x,o.y,o.w,o.h,o.w/2);ctx.fill();
+    ctx.fillStyle='#ffc2a8';for(let y=o.y+12;y<o.y+o.h-8;y+=16){ctx.beginPath();ctx.arc(o.x+o.w*0.35,y,2.5,0,7);ctx.arc(o.x+o.w*0.65,y+8,2.5,0,7);ctx.fill()}
+  }
+}
+function drawBall(){
+  const {x,y,s,sa}=ball,sp=Math.hypot(ball.vx,ball.vy);
+  // shadow on the glass behind
+  ctx.fillStyle='rgba(0,20,30,.25)';ctx.beginPath();ctx.ellipse(x+R*0.15,y+R*0.25,R*(1+s*0.6),R*(1-s),sa,0,7);ctx.fill();
+  ctx.save();ctx.translate(x,y);
+  // squash along the hit normal, bulge sideways (roughly area-preserving)
+  ctx.rotate(sa);ctx.scale(1-s,1+s*0.85);ctx.rotate(-sa);
+  // small stretch along the direction of travel when fast and not squashed
+  const st=Math.min(0.12,sp/9000)*(1-Math.min(1,Math.abs(s)*5)),va=Math.atan2(ball.vy,ball.vx);
+  ctx.rotate(va);ctx.scale(1+st,1-st);ctx.rotate(-va);
+  const g=ctx.createRadialGradient(-R*0.35,-R*0.4,R*0.1,0,0,R);
+  g.addColorStop(0,'#ffd0dc');g.addColorStop(0.45,'#ff6b8a');g.addColorStop(1,'#c9335a');
+  ctx.fillStyle=g;ctx.beginPath();ctx.arc(0,0,R,0,7);ctx.fill();
+  ctx.strokeStyle='rgba(120,10,40,.35)';ctx.lineWidth=2;ctx.stroke();
+  // glossy highlight
+  ctx.fillStyle='rgba(255,255,255,.75)';ctx.beginPath();ctx.ellipse(-R*0.38,-R*0.45,R*0.24,R*0.13,-0.6,0,7);ctx.fill();
+  // face looks where it's going
+  const lx=Math.max(-1,Math.min(1,ball.vx/600))*R*0.12,ly=Math.max(-1,Math.min(1,ball.vy/600))*R*0.12;
+  ball.blink=(ball.blink+1)%240;const ey=ball.blink<8||s>0.22?0.15:1;
+  ctx.fillStyle='#2b0a16';
+  for(const ex of[-0.3,0.3]){ctx.beginPath();ctx.ellipse(ex*R+lx,-R*0.05+ly,R*0.1,R*0.14*ey,0,0,7);ctx.fill()}
+  ctx.strokeStyle='#2b0a16';ctx.lineWidth=Math.max(2,R*0.06);ctx.lineCap='round';ctx.beginPath();
+  if(s>0.15){ctx.ellipse(lx,R*0.28+ly,R*0.1,R*0.09,0,0,7);ctx.stroke()}          // "oof"
+  else{ctx.arc(lx,R*0.18+ly,R*0.16,0.25,Math.PI-0.25);ctx.stroke()}             // smile
+  ctx.restore();
+}
+function drawGlass(){
+  ctx.lineWidth=6;ctx.strokeStyle='rgba(210,245,255,.35)';rr(T.x,T.y,T.w,T.h,18);ctx.stroke();
+  ctx.lineWidth=2;ctx.strokeStyle='rgba(255,255,255,.5)';rr(T.x+5,T.y+5,T.w-10,T.h-10,14);ctx.stroke();
+  ctx.fillStyle='rgba(255,255,255,.06)';ctx.beginPath();ctx.moveTo(T.x+T.w*0.7,T.y);ctx.lineTo(T.x+T.w*0.82,T.y);ctx.lineTo(T.x+T.w*0.55,T.y+T.h);ctx.lineTo(T.x+T.w*0.43,T.y+T.h);ctx.fill();
+}
+function rr(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath()}
+
+// ---------- loop ----------
+let last=performance.now();
+function frame(now){
+  let dt=Math.min(0.05,(now-last)/1000);last=now;tm+=dt;
+  const n=Math.ceil(dt/0.004);for(let i=0;i<n;i++)step(dt/n);
+  drawTank();drawBall();drawGlass();
+  requestAnimationFrame(frame);
+}
+addEventListener('resize',resize);
+resize();requestAnimationFrame(frame);
+setTimeout(()=>note.style.opacity=0,4000);
+}
+</script>
+</body>
+</html>
